@@ -360,7 +360,10 @@ def _qp_loesen(H, g, A_eq, G, h, z0, max_iter=2000):
 
 MAX_STUECK = 30
 MAX_FLASCHEN = 12
-VERTEIL_GEWICHT = 0.3    # wie stark Wunschzeitpunkte gegenüber glatten g/h zählen
+VERTEIL_GEWICHT = 10.0   # wie stark Wunschzeitpunkte gegenüber glatten g/h zählen
+INNEN_GEWICHT = 0.1      # g/h-Abweichung innerhalb der Toleranz
+AUSSEN_GEWICHT = 10.0     # Abweichung über die Toleranz hinaus
+MIN_ABSTAND_ANTEIL = 0.7  # Mindestabstand als Anteil des gleichmäßigen Abstands (Dauer / Stückzahl)
 FLASCHEN_GEWICHT = 0.4    # wie stark ähnlich volle Flaschen zählen
 
 
@@ -368,7 +371,8 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
     """Verteilt Flaschen und Riegel/Gele so, dass das g/h-Ziel möglichst gleichmäßig erreicht wird.
 
     Riegel/Gele werden über die Fahrt verteilt (Sorten abwechselnd): jedes Stück
-    hat einen Wunschzeitpunkt und weicht davon ab, wenn die g/h so glatter werden.
+    hat einen Wunschzeitpunkt (erstes am Start, dann gleiche Abstände) und weicht davon
+    ab, wenn die g/h sonst die Toleranz verlassen.
 
     vorrat: Liste aus {typ, anzahl, kh_pro_stueck, verhaeltnis}. Die Flaschen
     teilen die Fahrt in gleich lange Zeiträume. Mit flaschen_aufteilen=False
@@ -459,7 +463,10 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
                 a = A[:, i]
                 offen = rest - x @ A.T + np.outer(x[:, i], a)
                 x[:, i] = np.maximum(0.0, offen @ (a / gewicht) / (a @ (a / gewicht)))
-        summe = (((rest - x @ A.T) ** 2) / gewicht).sum(axis=1)
+        # innerhalb der Toleranz zählt die g/h-Abweichung wenig, damit Platz für gleiche Abstände bleibt
+        dev = np.abs(rest - x @ A.T) / gewicht * 60
+        drueber = np.maximum(0.0, dev - 0.9 * TOLERANZ_RATE)
+        summe = ((INNEN_GEWICHT * dev ** 2 + AUSSEN_GEWICHT * drueber ** 2) * gewicht).sum(axis=1) / 3600
         if not flaschen:
             return summe
         # nachrangig: Flaschen ähnlich stark (keine leeren Flaschen neben randvollen)
@@ -472,9 +479,15 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
     optionen = []
     for i, s in enumerate(stuecke):
         zeiten, werte = kurven(s)
-        ende = zeiten.max()
-        ideal = ende * (i + 0.5) / len(stuecke)
-        optionen.append((zeiten, werte, VERTEIL_GEWICHT * ((zeiten - ideal) / 60) ** 2))
+        # erstes Stück gleich am Anfang, die übrigen in gleichen Abständen danach
+        ideal = min(zeiten.max(), dauer * i / len(stuecke))
+        optionen.append((zeiten, werte, VERTEIL_GEWICHT * ((zeiten - ideal) * len(stuecke) / dauer) ** 2))
+    min_abstand = max(10, int(MIN_ABSTAND_ANTEIL * dauer / max(1, len(stuecke)) / 5) * 5)
+
+    def zu_nah(abstaende):
+        """Strafe für zu dicht liegende Stücke, umso höher, je dichter."""
+        return 1e3 * np.maximum(0.0, min_abstand - np.abs(abstaende)) / min_abstand
+
     # Verschiebt jedes Stück einzeln, solange es besser wird. Mehrere Startpunkte
     # (Wunschzeitpunkte, dann zufällige mit festem Startwert) gegen schlechte Zwischenlösungen.
     def verbessern(wahl):
@@ -485,8 +498,8 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
                 gesamt = gesamt - werte[wahl[i]]
                 bewertung = fehler(gesamt + werte) + abstand
                 belegt = [optionen[j][0][w] for j, w in enumerate(wahl) if j != i]
-                # nicht zwei Sachen direkt hintereinander essen, wenn es sich vermeiden lässt
-                bewertung = bewertung + np.array([sum(1e3 for b in belegt if abs(t - b) < 10) for t in zeiten])
+                # Abstand halten statt Riegel aneinanderzureihen
+                bewertung = bewertung + sum((zu_nah(zeiten - b) for b in belegt), 0.0)
                 neu = int(np.argmin(bewertung))
                 if bewertung[neu] < bewertung[wahl[i]] - 1e-9:
                     geaendert = True
@@ -496,7 +509,7 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
                 break
         zeiten = sorted(o[0][w] for o, w in zip(optionen, wahl))
         wert = float(fehler(gesamt[None])[0]) + sum(o[2][w] for o, w in zip(optionen, wahl))
-        return wert + 1e3 * sum(b - a < 10 for a, b in zip(zeiten, zeiten[1:])), wahl
+        return wert + sum(float(zu_nah(b - a)) for i, a in enumerate(zeiten) for b in zeiten[i + 1:]), wahl
 
     zufall = np.random.default_rng(1)
     starts = [[int(np.argmin(abstand)) for _, _, abstand in optionen]]
