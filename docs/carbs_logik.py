@@ -360,23 +360,32 @@ def _qp_loesen(H, g, A_eq, G, h, z0, max_iter=2000):
 
 MAX_STUECK = 30
 MAX_FLASCHEN = 12
-VERTEIL_GEWICHT = 1.0    # wie stark Wunschzeitpunkte gegenüber glatten g/h zählen
-ERSTES_ESSEN_MIN = 60    # erstes Riegel/Gel normalerweise nach dieser Zeit
-FRUEHESTENS_MIN = 20     # auch bei vielen Stücken nicht früher
-ENGER_ABSTAND_MIN = 25   # wird es enger, wird früher angefangen
-FENSTER_ANTEIL_FEST = 0.4  # bei selbst eingestellten Flaschen mehr Spielraum, z. B. für Lücken
-INNEN_GEWICHT = 0.1      # g/h-Abweichung innerhalb der Toleranz
-AUSSEN_GEWICHT = 10.0     # Abweichung über die Toleranz hinaus
-MIN_ABSTAND_ANTEIL = 0.7  # Mindestabstand als Anteil des gleichmäßigen Abstands (Dauer / Stückzahl)
-FLASCHEN_GEWICHT = 0.4    # wie stark ähnlich volle Flaschen zählen
+# Gewichte der Suche (Abwägung, an Beispielfahrten eingestellt)
+INNEN_GEWICHT = 0.1       # g/h-Abweichung innerhalb der Toleranz
+AUSSEN_GEWICHT = 1.0      # Abweichung über die Toleranz hinaus
+FLASCHEN_GEWICHT = 0.02   # gleich starke Mischung in allen Flaschen (g KH je ml Wasser)
+GLEICH_GEWICHT = 5.0      # gleiche Abstände zwischen Riegeln/Gelen
+NAH_GEWICHT = 100.0       # nicht direkt hintereinander essen
+FRUEH_GEWICHT = 30.0      # nicht ohne Grund gleich nach dem Start essen, siehe frueh_bis()
+
+
+def frueh_bis(dauer_min, ziel):
+    """Bis zu dieser Minute wird Essen möglichst vermieden (Schätzregel).
+
+    Grundlage (bis 90 g/h) etwa 1 h, bei hohem Ziel (Rennen) und kurzen Fahrten früher.
+    """
+    nach_ziel = min(60.0, max(20.0, 60.0 - (ziel - 90) * 4 / 3))
+    return min(nach_ziel, 0.2 * dauer_min)
 
 
 def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen=True):
-    """Verteilt Flaschen und Riegel/Gele so, dass das g/h-Ziel möglichst gleichmäßig erreicht wird.
+    """Verteilt Flaschen und Riegel/Gele passend zur Fahrt.
 
-    Riegel/Gele (Sorten abwechselnd): das erste nach etwa einer Stunde, das letzte so
-    spät, dass es noch ankommt, dazwischen gleiche Abstände. Das geht vor dem g/h-Ziel.
-    Bei selbst eingestellten Flaschen dürfen die Zeiten davon etwas abweichen.
+    Feste Essenszeiten gibt es nicht. Gesucht wird die beste Abwägung aus:
+    g/h-Ziel je Abschnitt, gleich starke Mischung in allen Flaschen (eine kurze
+    Flasche deckt ihren Zeitraum also eher allein), gleichmäßige Abstände und
+    kein unnötiges Essen direkt nach dem Start (siehe frueh_bis). Reichen die
+    Flaschen nicht (hohes Ziel, viele Gele), wird auch früh gegessen.
 
     vorrat: Liste aus {typ, anzahl, kh_pro_stueck, verhaeltnis}. Die Flaschen
     teilen die Fahrt in gleich lange Zeiträume. Mit flaschen_aufteilen=False
@@ -449,6 +458,7 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
                   for u, v in abschnitte]).reshape(len(abschnitte), len(flaschen))
     A = A / dauern if flaschen else A
     ueberlappen = bool(((A > 0).sum(axis=1) > 1).any())
+    volumen = np.array([f["volumen_ml"] for f in flaschen], dtype=float)
 
     def kurven(stueck):
         ab, bis = wirkzeit(stueck)
@@ -473,69 +483,59 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
         summe = ((INNEN_GEWICHT * dev ** 2 + AUSSEN_GEWICHT * drueber ** 2) * gewicht).sum(axis=1) / 3600
         if not flaschen:
             return summe
-        # nachrangig: Flaschen ähnlich stark (keine leeren Flaschen neben randvollen)
-        raten = x / dauern * dauern.mean() ** 0.5
-        return summe + FLASCHEN_GEWICHT * ((raten - raten.mean(axis=1, keepdims=True)) ** 2).sum(axis=1)
+        # ähnlich starke Mischung: KH je Flasche passend zur Wassermenge
+        soll_x = np.outer(x.sum(axis=1), volumen / volumen.sum())
+        return summe + FLASCHEN_GEWICHT * ((x - soll_x) ** 2).sum(axis=1)
 
-    # Sorten gleichmäßig abwechseln, dann jedes Stück in seinem Fenster verschieben, bis nichts besser wird
+    # Sorten gleichmäßig abwechseln
     pos = [(k - 0.5) / anzahl for k, anzahl in reihenfolge]
     stuecke = [s for _, s in sorted(zip(pos, stuecke), key=lambda p: p[0])]
-    optionen = []
-    kandidaten = [kurven(s) for s in stuecke]
-    # Plan: erstes Stück nach etwa einer Stunde, letztes so spät, dass es noch ankommt,
-    # dazwischen gleiche Abstände
-    n_st = len(stuecke)
-    spaetestens = float(kandidaten[-1][0].max()) if n_st else 0.0
-    start = min(ERSTES_ESSEN_MIN, spaetestens - (n_st - 1) * ENGER_ABSTAND_MIN)
-    start = max(min(FRUEHESTENS_MIN, max(0.0, spaetestens - (n_st - 1) * 10)), start)
-    if n_st == 1:  # ein einzelnes Stück eher in die zweite Hälfte
-        start = max(min(ERSTES_ESSEN_MIN, spaetestens), 0.6 * spaetestens)
-    abstand_gleich = (spaetestens - start) / (n_st - 1) if n_st > 1 else float(dauer)
-    for i, (zeiten, werte) in enumerate(kandidaten):
-        ideal = min(5 * round((start + i * abstand_gleich) / 5), zeiten.max()) if n_st > 1 else 5 * round(start / 5)
-        # bei automatischen Flaschen genau nach Plan, bei eigenen darf an sie angepasst werden
-        fenster = 0.0 if flaschen_aufteilen else FENSTER_ANTEIL_FEST * min(abstand_gleich, ERSTES_ESSEN_MIN)
-        nah = np.abs(zeiten - ideal) <= fenster
-        if not nah.any():
-            nah = np.abs(zeiten - ideal) == np.abs(zeiten - ideal).min()
-        zeiten, werte = zeiten[nah], werte[nah]
-        strafe = VERTEIL_GEWICHT * ((zeiten - ideal) / max(abstand_gleich, 5.0)) ** 2
-        optionen.append((zeiten, werte, strafe))
-    min_abstand = max(10, int(MIN_ABSTAND_ANTEIL * dauer / max(1, len(stuecke)) / 5) * 5)
+    optionen = [kurven(s) for s in stuecke]
+    abstand_ueblich = dauer / (len(stuecke) + 1)
+    min_abstand = max(10.0, 0.6 * abstand_ueblich)
 
-    def zu_nah(abstaende):
-        """Strafe für zu dicht liegende Stücke, umso höher, je dichter."""
-        return 1e3 * np.maximum(0.0, min_abstand - np.abs(abstaende)) / min_abstand
+    bis_min = frueh_bis(dauer, ziel)
+
+    def anordnung(zeiten):
+        """Strafe für die Essenszeiten; zeiten hat die Form (Kandidaten, Stücke)."""
+        frueh = np.maximum(0.0, bis_min - zeiten) / bis_min
+        strafe = FRUEH_GEWICHT * frueh.sum(axis=1)
+        if zeiten.shape[1] < 2:
+            return strafe
+        luecken = np.diff(np.sort(zeiten, axis=1), axis=1)
+        nah = np.maximum(0.0, min_abstand - luecken) / min_abstand
+        ungleich = (luecken - luecken.mean(axis=1, keepdims=True)) / abstand_ueblich
+        return strafe + NAH_GEWICHT * nah.sum(axis=1) + GLEICH_GEWICHT * (ungleich ** 2).sum(axis=1)
 
     # Verschiebt jedes Stück einzeln, solange es besser wird. Mehrere Startpunkte
-    # (Wunschzeitpunkte, dann zufällige mit festem Startwert) gegen schlechte Zwischenlösungen.
+    # (gleiche Abstände, dann zufällige mit festem Startwert) gegen schlechte Zwischenlösungen.
     def verbessern(wahl):
+        essen_um = np.array([o[0][w] for o, w in zip(optionen, wahl)], dtype=float)
         gesamt = sum((o[1][w] for o, w in zip(optionen, wahl)), np.zeros(len(laenge)))
         for _ in range(20):
             geaendert = False
-            for i, (zeiten, werte, abstand) in enumerate(optionen):
+            for i, (zeiten, werte) in enumerate(optionen):
                 gesamt = gesamt - werte[wahl[i]]
-                bewertung = fehler(gesamt + werte) + abstand
-                belegt = [optionen[j][0][w] for j, w in enumerate(wahl) if j != i]
-                # Abstand halten statt Riegel aneinanderzureihen
-                bewertung = bewertung + sum((zu_nah(zeiten - b) for b in belegt), 0.0)
+                alle = np.tile(essen_um, (len(zeiten), 1))
+                alle[:, i] = zeiten
+                bewertung = fehler(gesamt + werte) + anordnung(alle)
                 neu = int(np.argmin(bewertung))
                 if bewertung[neu] < bewertung[wahl[i]] - 1e-9:
                     geaendert = True
                     wahl[i] = neu
+                    essen_um[i] = zeiten[neu]
                 gesamt = gesamt + werte[wahl[i]]
             if not geaendert:
                 break
-        zeiten = sorted(o[0][w] for o, w in zip(optionen, wahl))
-        wert = float(fehler(gesamt[None])[0]) + sum(o[2][w] for o, w in zip(optionen, wahl))
-        return wert + sum(float(zu_nah(b - a)) for i, a in enumerate(zeiten) for b in zeiten[i + 1:]), wahl
+        return float(fehler(gesamt[None])[0] + anordnung(essen_um[None])[0]), wahl
 
     zufall = np.random.default_rng(1)
-    starts = [[int(np.argmin(abstand)) for _, _, abstand in optionen]]
-    for _ in range(max(3, 150 // max(1, len(stuecke)))):
-        starts.append([int(zufall.integers(len(zeiten))) for zeiten, _, _ in optionen])
+    starts = [[int(np.argmin(np.abs(zeiten - (i + 1) * abstand_ueblich))) for i, (zeiten, _) in enumerate(optionen)]]
+    for _ in range(max(5, 200 // max(1, len(stuecke)))):
+        starts.append(sorted(int(zufall.integers(len(zeiten))) for zeiten, _ in optionen))
+        starts[-1] = [min(w, len(o[0]) - 1) for w, o in zip(starts[-1], optionen)]
     wahl = min((verbessern(start) for start in starts), key=lambda p: p[0])[1]
-    for s, (zeiten, _, _), w in zip(stuecke, optionen, wahl):
+    for s, (zeiten, _), w in zip(stuecke, optionen, wahl):
         s["start_min"] = int(zeiten[w])
     stuecke.sort(key=lambda s: s["start_min"])
     zaehler = {}
