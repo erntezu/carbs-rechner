@@ -4,7 +4,10 @@ Verhältnisse sind immer Glukosequellen : Fruktose = 1 : r, bezogen auf die
 enthaltenen Kohlenhydrate (nicht auf das Pulvergewicht). 2:1 entspricht 1:0.5.
 
 Zeiten im Plan sind Minuten ab Fahrtbeginn, intern wird in Stunden gerechnet.
-Jeder Timeline-Eintrag wird gleichmäßig über seinen Zeitraum aufgenommen.
+Flaschen werden gleichmäßig über ihren Zeitraum getrunken.
+Riegel/Gele werden zu einem Zeitpunkt (start_min) gegessen; ihre KH kommen
+verzögert an: Dreieckskurve von wirkt_ab_min bis wirkt_bis_min (Minuten nach dem
+Essen) mit Maximum nach einem Drittel. Die Werte sind Schätzungen, keine Messung.
 """
 
 import copy
@@ -14,7 +17,10 @@ import numpy as np
 
 PLAN_FORMAT_VERSION = 1
 TOLERANZ_G = 1e-6          # Rechen-Toleranz für Grammwerte
-TOLERANZ_RATE = 0.1        # ab dieser Abweichung (g/h) wird ein Abschnitt markiert
+TOLERANZ_RATE = 10.0       # ab dieser Abweichung (g/h) wird ein Abschnitt markiert
+ABSCHNITT_MAX_H = 0.5      # feinste Auflösung der Bilanz (Stunden)
+# Typ -> (wirkt ab, wirkt bis) in Minuten nach dem Essen
+WIRKZEITEN = {"Riegel": (15, 90), "Gel": (5, 45), "Sonstiges": (10, 60)}
 TOLERANZ_FRUKTOSE = 0.05   # ab diesem Fehlbetrag (g) wird Fruktose markiert
 
 
@@ -103,14 +109,16 @@ def neue_flasche(name="Flasche", start_min=0, ende_min=60):
     }
 
 
-def neuer_zusatz(name="Riegel", typ="Riegel", start_min=0, ende_min=60):
+def neuer_zusatz(name="Riegel", typ="Riegel", start_min=0):
+    ab, bis = WIRKZEITEN.get(typ, WIRKZEITEN["Sonstiges"])
     return {
         "id": neue_id(),
         "art": "zusatz",
         "typ": typ,
         "name": name,
         "start_min": int(start_min),
-        "ende_min": int(ende_min),
+        "wirkt_ab_min": ab,
+        "wirkt_bis_min": bis,
         "anzahl": 1.0,
         "kh_pro_stueck": 40.0,
         "verhaeltnis": 0.5,
@@ -162,7 +170,7 @@ def plan_normalisieren(daten):
     for roh in daten.get("eintraege", []) or []:
         if not isinstance(roh, dict) or roh.get("art") not in ("flasche", "zusatz"):
             continue
-        vorlage = neue_flasche() if roh["art"] == "flasche" else neuer_zusatz()
+        vorlage = neue_flasche() if roh["art"] == "flasche" else neuer_zusatz(typ=str(roh.get("typ", "Riegel")))
         eintrag = {}
         for feld, std in vorlage.items():
             wert = roh.get(feld, std)
@@ -179,8 +187,21 @@ def plan_normalisieren(daten):
             eintrag["pulver_modus"] = "selbst"
         if eintrag["art"] == "zusatz" and eintrag["typ"] not in ZUSATZ_TYPEN:
             eintrag["typ"] = "Sonstiges"
-        plan["eintraege"].append(eintrag)
+        if eintrag["art"] == "zusatz" and "ende_min" in roh:
+            plan["eintraege"].extend(_alten_zeitraum_aufteilen(eintrag, _zahl(roh["ende_min"], 0, int)))
+        else:
+            plan["eintraege"].append(eintrag)
     return plan
+
+
+def _alten_zeitraum_aufteilen(eintrag, ende_min):
+    """Alte Pläne: mehrere Riegel über einen Zeitraum -> einzelne Zeitpunkte."""
+    n = eintrag["anzahl"]
+    if not (2 <= n <= 20 and n == int(n) and ende_min > eintrag["start_min"]):
+        return [eintrag]
+    schritt = (ende_min - eintrag["start_min"]) / n
+    return [{**eintrag, "id": eintrag["id"] if i == 0 else neue_id(), "anzahl": 1.0,
+             "start_min": int(round(eintrag["start_min"] + i * schritt))} for i in range(int(n))]
 
 
 def eintrag_duplizieren(eintrag):
@@ -194,8 +215,20 @@ def fahrt_minuten(plan):
     return int(round(plan["dauer_h"] * 60))
 
 
+def aufnahme_anteil(t_min, ab, bis):
+    """Anteil der KH, der t_min Minuten nach dem Essen angekommen ist (0..1)."""
+    if t_min <= ab:
+        return 0.0
+    if t_min >= bis:
+        return 1.0
+    gipfel = ab + (bis - ab) / 3
+    if t_min <= gipfel:
+        return (t_min - ab) ** 2 / ((bis - ab) * (gipfel - ab))
+    return 1.0 - (bis - t_min) ** 2 / ((bis - ab) * (bis - gipfel))
+
+
 def zusatz_kh_gesamt(zusatz):
-    """Gesamte KH eines Riegels/Gels im Zeitraum = Stückzahl x KH pro Stück."""
+    """Gesamte KH eines Riegels/Gels = Stückzahl x KH pro Stück."""
     return zusatz["anzahl"] * zusatz["kh_pro_stueck"]
 
 
@@ -221,10 +254,16 @@ def plan_pruefen(plan):
     dauer = fahrt_minuten(plan)
     for e in plan["eintraege"]:
         name = e["name"] or "(ohne Namen)"
-        if e["start_min"] < 0 or e["ende_min"] > dauer:
+        if e["art"] == "zusatz":
+            if not (0 <= e["start_min"] <= dauer):
+                fehler.append((e["id"], f"{name}: Zeitpunkt {e['start_min']} min liegt "
+                                        f"nicht innerhalb der Fahrt (0–{dauer} min)."))
+            if not (0 <= e["wirkt_ab_min"] < e["wirkt_bis_min"]):
+                fehler.append((e["id"], f"{name}: „Wirkt ab“ muss ≥ 0 und kleiner als „Wirkt bis“ sein."))
+        elif e["start_min"] < 0 or e["ende_min"] > dauer:
             fehler.append((e["id"], f"{name}: Zeitraum {e['start_min']}–{e['ende_min']} min liegt "
                                     f"nicht innerhalb der Fahrt (0–{dauer} min)."))
-        if e["start_min"] >= e["ende_min"]:
+        if e["art"] == "flasche" and e["start_min"] >= e["ende_min"]:
             fehler.append((e["id"], f"{name}: Start muss vor dem Ende liegen."))
         if e["art"] == "flasche":
             if e["volumen_ml"] <= 0:
@@ -336,29 +375,38 @@ def plan_berechnen(plan):
     flaschen = [e for e in plan["eintraege"] if e["art"] == "flasche"]
     zusaetze = [e for e in plan["eintraege"] if e["art"] == "zusatz"]
 
-    # Abschnitte an allen Start-/Endzeiten
+    # Abschnitte an allen Flaschen-Start-/Endzeiten, höchstens ABSCHNITT_MAX_H lang
     grenzen = {0.0, D}
-    for e in plan["eintraege"]:
+    for e in flaschen:
         grenzen.update((e["start_min"] / 60, e["ende_min"] / 60))
     grenzen = sorted(grenzen)
-    abschnitte = [(a, b) for a, b in zip(grenzen[:-1], grenzen[1:]) if b - a > 1e-12]
+    abschnitte = []
+    for a, b in zip(grenzen[:-1], grenzen[1:]):
+        if b - a <= 1e-12:
+            continue
+        teile = int(np.ceil((b - a) / ABSCHNITT_MAX_H - 1e-9))
+        abschnitte += [(a + (b - a) * j / teile, a + (b - a) * (j + 1) / teile) for j in range(teile)]
     L = np.array([b - a for a, b in abschnitte])
     K = len(abschnitte)
 
-    # Riegel/Gele: einmalig, gleichmäßig über ihren Zeitraum
+    # Riegel/Gele: zu einem Zeitpunkt gegessen, verzögerte Aufnahme
     z_kh = np.zeros(K)
     z_fr = np.zeros(K)
     zusatz_ergebnisse = {}
+    z_je = {}  # KH je Riegel/Gel und Abschnitt
     for e in zusaetze:
-        s, t = e["start_min"] / 60, e["ende_min"] / 60
         menge = zusatz_kh_gesamt(e)
-        fr = menge * fruktose_anteil(e["verhaeltnis"])
-        for k, (a, b) in enumerate(abschnitte):
-            anteil = _ueberlappung(s, t, a, b) / (t - s)
-            z_kh[k] += menge * anteil
-            z_fr[k] += fr * anteil
+        anteil_fr = fruktose_anteil(e["verhaeltnis"])
+        ab, bis = e["wirkt_ab_min"], e["wirkt_bis_min"]
+        angekommen = lambda h: aufnahme_anteil(h * 60 - e["start_min"], ab, bis)
+        z_je[e["id"]] = menge * np.array([angekommen(b) - angekommen(a) for a, b in abschnitte])
+        z_kh += z_je[e["id"]]
+        z_fr += z_je[e["id"]] * anteil_fr
+        in_fahrt = menge * angekommen(D)
         zusatz_ergebnisse[e["id"]] = {
-            "kh": menge, "fruktose": fr, "glukose": menge - fr, "rate": menge / (t - s),
+            "kh": menge, "fruktose": menge * anteil_fr, "glukose": menge * (1 - anteil_fr),
+            "kh_fahrt": in_fahrt, "kh_danach": menge - in_fahrt,
+            "wirkt_von_min": e["start_min"] + ab, "wirkt_bis_min": e["start_min"] + bis,
         }
     Q = float(z_kh.sum())
 
@@ -396,7 +444,8 @@ def plan_berechnen(plan):
     y = np.zeros(n)  # Fruktose-KH je Flasche
     m = len(selbst)
     if n and k_ziel > 0 and x.sum() > 0:
-        bedarf = ziel_fr - z_fr  # je Abschnitt noch fehlende Fruktose
+        # je Abschnitt noch fehlende Fruktose, bezogen auf die KH, die dort wirklich ankommen
+        bedarf = k_ziel * (z_kh + A @ x) - z_fr
 
         def fruktose_phase(x_fest, y_start):
             """Phase 2: Fruktose-Fehlbetrag je Abschnitt minimieren (x fest)."""
@@ -496,15 +545,16 @@ def plan_berechnen(plan):
     ist_fr = z_fr + fl_fr
     bilanz = []
     for k, (a, b) in enumerate(abschnitte):
-        aktiv = [e["name"] for e in plan["eintraege"]
-                 if _ueberlappung(e["start_min"] / 60, e["ende_min"] / 60, a, b) > 0]
+        aktiv = [e["name"] for i, e in enumerate(flaschen) if A[k, i] > 0]
+        aktiv += [e["name"] for e in zusaetze if z_je[e["id"]][k] > 0.5]
         rate = ist_kh[k] / L[k]
         bilanz.append({
             "start_min": a * 60, "ende_min": b * 60, "aktiv": aktiv,
             "soll_kh": ziel_kh[k], "ist_kh": ist_kh[k], "riegel_kh": z_kh[k], "flaschen_kh": fl_kh[k],
             "rate": rate, "abweichung_rate": rate - c,
-            "min_fruktose": ziel_fr[k], "ist_fruktose": ist_fr[k],
-            "fruktose_fehlt": max(0.0, ziel_fr[k] - ist_fr[k]),
+            "abweicht": abs(rate - c) > TOLERANZ_RATE,
+            "min_fruktose": ist_kh[k] * k_ziel, "ist_fruktose": ist_fr[k],
+            "fruktose_fehlt": max(0.0, ist_kh[k] * k_ziel - ist_fr[k]),
             "luecke": not aktiv,
         })
 
@@ -519,22 +569,26 @@ def plan_berechnen(plan):
     if Q > T + TOLERANZ_G:
         hinweise.append(("warnung", f"Riegel/Gele liefern allein {Q:.1f} g KH und liegen {Q - T:.1f} g über dem "
                                     f"Ziel von {T:.1f} g. Die Flaschen enthalten keine KH (nur Wasser)."))
+    for e in zusaetze:
+        rest = zusatz_ergebnisse[e["id"]]["kh_danach"]
+        if rest > 1:
+            hinweise.append(("warnung", f"{e['name']}: {rest:.0f} g KH kommen erst nach Fahrtende an "
+                                        f"und zählen nicht. Früher essen."))
     for ab in bilanz:
         zeit = f"{mm(round(ab['start_min'], 1))}–{mm(round(ab['ende_min'], 1))} min"
         if ab["luecke"]:
             hinweise.append(("warnung", f"Versorgungslücke {zeit}: kein Eintrag aktiv, "
                                         f"es fehlen {ab['soll_kh']:.1f} g KH."))
-        elif abs(ab["abweichung_rate"]) > TOLERANZ_RATE:
+        elif ab["abweicht"]:
             art = "Überversorgung" if ab["abweichung_rate"] > 0 else "Unterversorgung"
             hinweise.append(("warnung", f"{art} {zeit}: {ab['rate']:.1f} g/h statt {c:g} g/h "
                                         f"({ab['abweichung_rate']:+.1f} g/h)."))
         if ab["fruktose_fehlt"] > TOLERANZ_FRUKTOSE:
             hinweise.append(("warnung", f"Fruktose {zeit}: {ab['ist_fruktose']:.1f} g statt mindestens "
                                         f"{ab['min_fruktose']:.1f} g (fehlen {ab['fruktose_fehlt']:.1f} g)."))
-    if any(ab["luecke"] or abs(ab["abweichung_rate"]) > TOLERANZ_RATE for ab in bilanz):
-        hinweise.append(("info", "Bei gleichmäßiger Aufnahme je Eintrag ist das g/h-Ziel nicht in jedem Abschnitt "
-                                 "erreichbar. Passe die Zeiträume der Flaschen/Riegel an oder plane die Aufnahme "
-                                 "bewusst ungleichmäßig. Jede Flasche behält trotzdem genau eine Rezeptur."))
+    if any(ab["luecke"] or ab["abweicht"] for ab in bilanz):
+        hinweise.append(("info", "Das g/h-Ziel ist nicht in jedem Abschnitt erreichbar. Passe die Flaschenzeiten "
+                                 "oder Essenszeitpunkte an."))
     if fr_gesamt < F_min - TOLERANZ_FRUKTOSE:
         hinweise.append(("warnung", f"Fruktose gesamt {fr_gesamt:.1f} g liegt unter der Mindestmenge "
                                     f"{F_min:.1f} g (Ziel {verhaeltnis_text(r_ziel)})."))

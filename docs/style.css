@@ -51,7 +51,7 @@ button.gefahr { border-color: var(--fehler); color: #fca5a5; }
 .timeline { position: relative; user-select: none; -webkit-user-select: none; }
 .achse { position: relative; height: 18px; font-size: .72rem; color: var(--leise); margin: 0 6px; }
 .achse span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
-.spuren { position: relative; margin: 0 6px; }
+.spuren { position: relative; margin: 0 6px; overflow-x: clip; overflow-clip-margin: 12px; }
 .gitter { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--rand); pointer-events: none; }
 .spur { position: relative; height: 44px; }
 .balken {
@@ -61,9 +61,22 @@ button.gefahr { border-color: var(--fehler); color: #fca5a5; }
   min-width: 10px;
 }
 .balken.flasche { background: var(--flasche); }
-.balken.zusatz { background: var(--zusatz); }
+.balken.punkt { width: 0; min-width: 0; padding: 0; overflow: visible; }
+.punkt .marke {
+  position: absolute; left: -11px; top: 6px; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--zusatz); border: 2px solid #fff;
+}
+.punkt .text { position: absolute; left: 15px; top: 2px; display: flex; flex-direction: column; text-shadow: 0 0 4px var(--karte); }
+.punkt.links-beschriftet .text { left: auto; right: 15px; text-align: right; }
+.wirkung {
+  position: absolute; top: 5px; height: 34px; background: var(--zusatz); opacity: .35; pointer-events: none;
+  clip-path: polygon(0 100%, 33.3% 0, 100% 100%);
+}
 .balken.gewaehlt { box-shadow: 0 0 0 2px #fff; }
 .balken.fehlerhaft { box-shadow: 0 0 0 2px var(--fehler); }
+.balken.punkt.gewaehlt, .balken.punkt.fehlerhaft { box-shadow: none; }
+.punkt.gewaehlt .marke { box-shadow: 0 0 0 3px var(--akzent); }
+.punkt.fehlerhaft .marke { box-shadow: 0 0 0 3px var(--fehler); }
 .balken .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .balken .zeit { opacity: .85; font-size: .7rem; }
 .griff { position: absolute; top: 0; bottom: 0; width: 14px; cursor: ew-resize; touch-action: pan-y; }

@@ -7,6 +7,8 @@ const K_PLAN = "carbsRechner.plan";
 const K_VORLAGEN = "carbsRechner.vorlagen";
 const RASTER_MIN = 5;          // Raster beim Ziehen in der Timeline
 const ZUSATZ_TYPEN = ["Riegel", "Gel", "Sonstiges"];
+// Wie carbs_logik.WIRKZEITEN: [wirkt ab, wirkt bis] in Minuten nach dem Essen
+const WIRKZEITEN = { Riegel: [15, 90], Gel: [5, 45], Sonstiges: [10, 60] };
 
 const $ = (sel) => document.querySelector(sel);
 const S = { plan: null, erg: null, py: null, auswahl: null, herkunft: null, autosaveAus: null, zuletzt: null };
@@ -28,14 +30,14 @@ const neueId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =
 // Standardwerte wie carbs_logik.neue_flasche / neuer_zusatz / standard_plan
 const neueFlasche = (name, s, e) => ({ id: neueId(), art: "flasche", name, start_min: s, ende_min: e, volumen_ml: 500,
   pulver_modus: "selbst", malto_kh_prozent: 96, fructose_kh_prozent: 100, fertig_verhaeltnis: 0.8, fertig_kh_prozent: 90 });
-const neuerZusatz = (name, s, e) => ({ id: neueId(), art: "zusatz", typ: "Riegel", name, start_min: s, ende_min: e,
-  anzahl: 1, kh_pro_stueck: 40, verhaeltnis: 0.5 });
+const neuerZusatz = (name, s) => ({ id: neueId(), art: "zusatz", typ: "Riegel", name, start_min: s,
+  wirkt_ab_min: WIRKZEITEN.Riegel[0], wirkt_bis_min: WIRKZEITEN.Riegel[1], anzahl: 1, kh_pro_stueck: 40, verhaeltnis: 0.5 });
 const standardPlan = () => ({ dauer_h: 2, carbs_pro_stunde: 90, verhaeltnis_modus: "automatisch", eigenes_verhaeltnis: 0.5,
   eintraege: [neueFlasche("Flasche 1", 0, 60), neueFlasche("Flasche 2", 60, 120)] });
 
 const eintrag = (id) => S.plan.eintraege.find((e) => e.id === id);
 const fahrtMin = () => Number.isFinite(S.plan.dauer_h) && S.plan.dauer_h > 0 ? Math.round(S.plan.dauer_h * 60) : 0;
-const achsenMin = () => fahrtMin() || Math.max(60, ...S.plan.eintraege.map((e) => e.ende_min || 0));
+const achsenMin = () => fahrtMin() || Math.max(60, ...S.plan.eintraege.map((e) => e.ende_min || e.start_min || 0));
 
 function meldung(text, fehler = false) {
   const el = $("#menu").open ? $("#v-meldung") : $("#meldung");
@@ -154,10 +156,21 @@ function globalBinden() {
 const prozent = (m, D) => `${(klemmen(m, 0, D) / D) * 100}%`;
 
 function balkenStil(el, e, D) {
+  el.querySelector(".name").textContent = e.name || "(ohne Namen)";
+  if (e.art === "zusatz") {
+    const s = klemmen(e.start_min || 0, 0, D);
+    el.style.left = prozent(s, D);
+    el.classList.toggle("links-beschriftet", s > D * 0.6);
+    el.querySelector(".zeit").textContent = hm(e.start_min || 0);
+    const von = s + (e.wirkt_ab_min ?? 0), bis = s + (e.wirkt_bis_min ?? 0);
+    const wirk = el.parentElement.querySelector(".wirkung");
+    wirk.style.left = `${(von / D) * 100}%`;
+    wirk.style.width = `${(Math.max(0, bis - von) / D) * 100}%`;
+    return;
+  }
   const s = klemmen(e.start_min || 0, 0, D), t = klemmen(e.ende_min || 0, 0, D);
   el.style.left = prozent(Math.min(s, t), D);
   el.style.width = `calc(${prozent(Math.abs(t - s), D)})`;
-  el.querySelector(".name").textContent = e.name || "(ohne Namen)";
   el.querySelector(".zeit").textContent = `${hm(e.start_min || 0)}–${hm(e.ende_min || 0)}`;
 }
 
@@ -170,8 +183,11 @@ function renderTimeline() {
     if (m > 0) gitter += `<div class="gitter" style="left:${prozent(m, D)}"></div>`;
   }
   achse += `<span style="left:${prozent(D, D)}">${hm(D)}</span>`;
-  const spuren = S.plan.eintraege.map((e) => `
-    <div class="spur"><div class="balken ${e.art}${e.id === S.auswahl ? " gewaehlt" : ""}" data-id="${e.id}">
+  const spuren = S.plan.eintraege.map((e) => e.art === "zusatz" ? `
+    <div class="spur"><div class="wirkung"></div><div class="balken punkt" data-id="${e.id}">
+      <span class="marke"></span><span class="text"><span class="name"></span><span class="zeit"></span></span>
+    </div></div>` : `
+    <div class="spur"><div class="balken flasche" data-id="${e.id}">
       <div class="griff links" data-griff="start"></div>
       <span class="name"></span><span class="zeit"></span>
       <div class="griff rechts" data-griff="ende"></div>
@@ -190,10 +206,10 @@ function renderAbschnitte() {
   if (!erg || !erg.gueltig) { box.innerHTML = ""; return; }
   const D = achsenMin(), c = S.plan.carbs_pro_stunde;
   box.innerHTML = erg.abschnitte.map((a) => {
-    const art = a.luecke ? "luecke" : (Math.abs(a.abweichung_rate) > 0.1 || a.fruktose_fehlt > 0.05) ? "warn" : "ok";
+    const art = a.luecke ? "luecke" : (a.abweicht || a.fruktose_fehlt > 0.05) ? "warn" : "ok";
     const titel = `${hm(a.start_min)}–${hm(a.ende_min)}: ${zahl(a.rate)} g/h (Ziel ${c}) · Fruktose ${zahl(a.ist_fruktose)} g (mind. ${zahl(a.min_fruktose)} g)`;
     return `<div class="abschnitt ${art}" style="left:${prozent(a.start_min, D)};width:${prozent(a.ende_min - a.start_min, D)}"
-      title="${esc(titel)}">${Math.round(a.rate)} g/h</div>`;
+      title="${esc(titel)}">${Math.round(a.rate)}</div>`;
   }).join("");
 }
 
@@ -225,7 +241,9 @@ function timelineBinden() {
     const { e, s0, e0, D } = zug;
     const dm = (dx / zug.breite) * D;
     const rund = (m) => Math.round(m / RASTER_MIN) * RASTER_MIN;
-    if (zug.art === "schieben") {
+    if (e.art === "zusatz") {
+      e.start_min = klemmen(rund(s0 + dm), 0, D);
+    } else if (zug.art === "schieben") {
       const laenge = Math.min(e0 - s0, D);
       e.start_min = klemmen(rund(s0 + dm), 0, D - laenge);
       e.ende_min = e.start_min + laenge;
@@ -280,8 +298,9 @@ function renderEditor() {
         : nf("fertig_verhaeltnis", "Pulver Glukose : Fruktose = 1 :", 'min="0" step="0.05"') + nf("fertig_kh_prozent", "Pulver g KH/100 g", 'min="0" max="100" step="1"')}</div>`;
   } else {
     felder = `
-      <div class="raster2">${nf("start_min", "Start (min)", 'min="0" step="1" inputmode="numeric"')}
-        ${nf("ende_min", "Ende (min)", 'min="0" step="1" inputmode="numeric"')}</div>
+      <div class="raster3">${nf("start_min", "Gegessen bei (min)", 'min="0" step="1" inputmode="numeric"')}
+        ${nf("wirkt_ab_min", "Wirkt ab (min danach)", 'min="0" step="5" inputmode="numeric"')}
+        ${nf("wirkt_bis_min", "Wirkt bis (min danach)", 'min="0" step="5" inputmode="numeric"')}</div>
       <div class="raster3">${nf("anzahl", "Stück", 'min="0" step="0.5"')}
         ${nf("kh_pro_stueck", "KH je Stück (g)", 'min="0" step="1"')}
         ${nf("verhaeltnis", "Glukose : Fruktose = 1 :", 'min="0" step="0.05"')}</div>`;
@@ -306,7 +325,7 @@ function renderEditor() {
 
 function editorZeitSetzen(e) {
   if (e.id !== S.auswahl) return;
-  for (const f of ["start_min", "ende_min"]) {
+  for (const f of e.art === "zusatz" ? ["start_min"] : ["start_min", "ende_min"]) {
     const inp = document.querySelector(`#editor input[data-feld="${f}"]`);
     if (inp && document.activeElement !== inp) inp.value = e[f];
   }
@@ -330,9 +349,14 @@ function editorBinden() {
       const v = inp.valueAsNumber;
       e[feld] = (feld === "start_min" || feld === "ende_min") && Number.isFinite(v) ? Math.round(v) : v;
     } else {
+      if (feld === "typ" && inp.value !== e.typ) {
+        [e.wirkt_ab_min, e.wirkt_bis_min] = WIRKZEITEN[inp.value];
+        for (const f of ["wirkt_ab_min", "wirkt_bis_min"]) box.querySelector(`[data-feld="${f}"]`).value = e[f];
+        renderTimeline();
+      }
       e[feld] = inp.value;
     }
-    if (["name", "start_min", "ende_min"].includes(feld)) {
+    if (["name", "start_min", "ende_min", "wirkt_ab_min", "wirkt_bis_min"].includes(feld)) {
       const el = document.querySelector(`.balken[data-id="${e.id}"]`);
       if (el) balkenStil(el, e, achsenMin());
     }
@@ -364,10 +388,14 @@ function neu(art) {
   const D = fahrtMin() || 60;
   const gleiche = S.plan.eintraege.filter((e) => e.art === art);
   const letzte = gleiche[gleiche.length - 1];
-  const start = letzte && letzte.ende_min >= 0 && letzte.ende_min < D ? letzte.ende_min : 0;
-  const ende = Math.min(start + 60, D);
-  const e = art === "flasche" ? neueFlasche(`Flasche ${gleiche.length + 1}`, start, ende)
-    : neuerZusatz(`Riegel/Gel ${gleiche.length + 1}`, start, ende);
+  let e;
+  if (art === "flasche") {
+    const start = letzte && letzte.ende_min >= 0 && letzte.ende_min < D ? letzte.ende_min : 0;
+    e = neueFlasche(`Flasche ${gleiche.length + 1}`, start, Math.min(start + 60, D));
+  } else {
+    const zeit = letzte ? (letzte.start_min || 0) + 45 : 30;
+    e = neuerZusatz(`Riegel/Gel ${gleiche.length + 1}`, Math.min(zeit, D));
+  }
   S.plan.eintraege.push(e);
   S.auswahl = e.id;
   renderTimeline(); renderEditor(); neuRechnen();
@@ -397,13 +425,13 @@ function renderErgebnis() {
   const abweichend = erg.hinweise.filter(([, t]) => /^(Über|Unter)versorgung/.test(t)).length;
   const texte = erg.hinweise.filter(([art, t]) => art !== "info" && !/^(Über|Unter)versorgung/.test(t));
   if (abweichend) texte.unshift(["warnung", `Ziel ${S.plan.carbs_pro_stunde} g/h wird in ${abweichend} Abschnitt(en) nicht erreicht `
-    + "(gelb in der Timeline). Zeiträume anpassen."]);
+    + "(gelb in der Timeline). Flaschenzeiten oder Essenszeitpunkte anpassen."]);
   hinweise.innerHTML = texte
     .map(([art, t]) => `<div class="hinweis ${art === "fehler" ? "fehler" : ""}">${esc(t)}</div>`).join("");
 
-  const sortiert = [...S.plan.eintraege].sort((a, b) => a.start_min - b.start_min || a.ende_min - b.ende_min);
+  const sortiert = [...S.plan.eintraege].sort((a, b) => a.start_min - b.start_min || (a.ende_min ?? a.start_min) - (b.ende_min ?? b.start_min));
   liste.innerHTML = sortiert.map((e) => {
-    const wann = `${hm(e.start_min)}–${hm(e.ende_min)}`;
+    const wann = e.art === "zusatz" ? hm(e.start_min) : `${hm(e.start_min)}–${hm(e.ende_min)}`;
     if (e.art === "flasche") {
       const r = erg.flaschen[e.id];
       let mischen;
@@ -421,7 +449,7 @@ function renderErgebnis() {
     return `<div class="posten zusatz"><span class="wann">${wann}</span>
       <span class="titel">${zahlKurz(e.anzahl)} × ${esc(e.name || e.typ)}</span>
       <span class="mischen"><b>${zahl(r.kh)} g</b> KH${r.fruktose > 0 ? ` · davon ${zahl(r.fruktose)} g Fruktose` : ""}</span>
-      <span class="details">${zahl(r.rate, 0)} g/h · ${esc(e.typ)}</span></div>`;
+      <span class="details">${esc(e.typ)} · wirkt ca. ${hm(r.wirkt_von_min)}–${hm(r.wirkt_bis_min)}${r.kh_danach > 1 ? ` · ${zahl(r.kh_danach, 0)} g erst nach Fahrtende` : ""}</span></div>`;
   }).join("") || '<p class="klein">Noch keine Einträge.</p>';
 
   const frOk = erg.fruktose_gesamt >= erg.min_fruktose - 0.05;
