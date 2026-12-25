@@ -355,6 +355,145 @@ def _qp_loesen(H, g, A_eq, G, h, z0, max_iter=2000):
 
 
 # ---------------------------------------------------------------------------
+# Automatisches Aufteilen
+# ---------------------------------------------------------------------------
+
+MAX_STUECK = 30
+MAX_FLASCHEN = 12
+VERTEIL_GEWICHT = 0.3    # wie stark Wunschzeitpunkte gegenüber glatten g/h zählen
+FLASCHEN_GEWICHT = 0.4    # wie stark ähnlich volle Flaschen zählen
+
+
+def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml):
+    """Verteilt Flaschen und Riegel/Gele so, dass das g/h-Ziel möglichst gleichmäßig erreicht wird.
+
+    Riegel/Gele werden über die Fahrt verteilt (Sorten abwechselnd): jedes Stück
+    hat einen Wunschzeitpunkt und weicht davon ab, wenn die g/h so glatter werden.
+
+    vorrat: Liste aus {typ, anzahl, kh_pro_stueck, verhaeltnis}. Die Flaschen
+    teilen die Fahrt in gleich lange Zeiträume; die Essenszeitpunkte werden im
+    5-Minuten-Raster gesucht (Suche mit mehreren Startpunkten, gute aber nicht
+    garantiert beste Lösung). Alles soll bis Fahrtende im Blut sein.
+    Gibt einen neuen Plan zurück, bei ungültigen Eingaben ValueError.
+    """
+    dauer = fahrt_minuten(plan) if plan["dauer_h"] > 0 else 0
+    ziel = plan["carbs_pro_stunde"]
+    if dauer < 5 or ziel <= 0:
+        raise ValueError("Bitte zuerst Dauer und KH-Ziel oben eintragen.")
+    n = int(anzahl_flaschen)
+    if not (0 <= n <= min(MAX_FLASCHEN, dauer // 5)):
+        raise ValueError(f"Anzahl Flaschen muss zwischen 0 und {min(MAX_FLASCHEN, dauer // 5)} liegen.")
+    if n and not volumen_ml > 0:
+        raise ValueError("Wasser je Flasche muss größer als 0 ml sein.")
+
+    stuecke, reihenfolge = [], []
+    for sorte in vorrat:
+        anzahl, kh, r = sorte["anzahl"], sorte["kh_pro_stueck"], sorte["verhaeltnis"]
+        if not (anzahl >= 0 and anzahl == int(anzahl) and kh > 0 and r >= 0):
+            raise ValueError("Riegel/Gele: ganze Stückzahl, KH größer 0 und Verhältnis ab 0 eingeben.")
+        if len(stuecke) + anzahl > MAX_STUECK:
+            raise ValueError(f"Höchstens {MAX_STUECK} Riegel/Gele.")
+        typ = sorte["typ"] if sorte["typ"] in ZUSATZ_TYPEN else "Sonstiges"
+        for k in range(int(anzahl)):
+            stueck = neuer_zusatz(typ, typ)
+            stueck["kh_pro_stueck"], stueck["verhaeltnis"] = float(kh), float(r)
+            stuecke.append(stueck)
+            reihenfolge.append((k + 1, anzahl))
+
+    grenzen = [int(round(dauer * i / n / 5)) * 5 for i in range(n)] + [dauer] if n else [0, dauer]
+    flaschen = []
+    alt = next((e for e in plan["eintraege"] if e["art"] == "flasche"), None)
+    for i in range(n):
+        f = neue_flasche(f"Flasche {i + 1}", grenzen[i], grenzen[i + 1])
+        if alt:  # Pulvereinstellungen übernehmen
+            for feld in ("pulver_modus", "malto_kh_prozent", "fructose_kh_prozent",
+                         "fertig_verhaeltnis", "fertig_kh_prozent"):
+                f[feld] = alt[feld]
+        f["volumen_ml"] = float(volumen_ml)
+        flaschen.append(f)
+
+    # KH-Kurven je Stück und Essenszeitpunkt in 5-Minuten-Schritten
+    schritte = np.arange(0, dauer, 5)
+    raster = np.append(schritte, dauer)
+    laenge = np.diff(raster)
+    soll = ziel * laenge / 60
+    # je Flaschenzeitraum: Matrix, die die 5-min-Schritte zu den angezeigten Abschnitten (max. 30 min) bündelt
+    faecher = []
+    for a, b in zip(grenzen[:-1], grenzen[1:]):
+        teile = int(np.ceil((b - a) / (ABSCHNITT_MAX_H * 60)))
+        kanten = a + (b - a) * np.arange(teile + 1) / teile
+        mitte = schritte + laenge / 2
+        faecher.append(np.array([(mitte >= u) & (mitte < v) for u, v in zip(kanten[:-1], kanten[1:])], dtype=float))
+
+    def kurven(stueck):
+        ab, bis = wirkzeit(stueck)
+        zeiten = [t for t in range(0, dauer + 1, 5) if t + bis <= dauer] or [0]
+        menge = zusatz_kh_gesamt(stueck)
+        werte = [menge * np.diff([aufnahme_anteil(m - t, ab, bis) for m in raster]) for t in zeiten]
+        return np.array(zeiten), np.array(werte)
+
+    def fehler(essen):
+        """Quadratische Abweichung; essen hat die Form (Kandidaten, Schritte)."""
+        rest = soll - essen
+        summe, raten = 0.0, []
+        for fach in faecher:
+            r = rest @ fach.T
+            gewicht = fach @ laenge
+            rate = np.maximum(0.0, r.sum(axis=1) / gewicht.sum()) if n else np.zeros(len(r))
+            summe = summe + (((r - rate[:, None] * gewicht) ** 2) / gewicht).sum(axis=1)
+            raten.append(rate * gewicht.sum() ** 0.5)
+        # nachrangig: Flaschen ähnlich voll (keine leeren Flaschen neben randvollen)
+        raten = np.array(raten)
+        return summe + FLASCHEN_GEWICHT * ((raten - raten.mean(axis=0)) ** 2).sum(axis=0)
+
+    # Sorten gleichmäßig abwechseln, dann jedes Stück in seinem Fenster verschieben, bis nichts besser wird
+    pos = [(k - 0.5) / anzahl for k, anzahl in reihenfolge]
+    stuecke = [s for _, s in sorted(zip(pos, stuecke), key=lambda p: p[0])]
+    optionen = []
+    for i, s in enumerate(stuecke):
+        zeiten, werte = kurven(s)
+        ende = zeiten.max()
+        ideal = ende * (i + 0.5) / len(stuecke)
+        optionen.append((zeiten, werte, VERTEIL_GEWICHT * ((zeiten - ideal) / 60) ** 2))
+    # Verschiebt jedes Stück einzeln, solange es besser wird. Mehrere Startpunkte
+    # (Wunschzeitpunkte, dann zufällige mit festem Startwert) gegen schlechte Zwischenlösungen.
+    def verbessern(wahl):
+        gesamt = sum((o[1][w] for o, w in zip(optionen, wahl)), np.zeros(len(schritte)))
+        for _ in range(20):
+            geaendert = False
+            for i, (zeiten, werte, abstand) in enumerate(optionen):
+                gesamt = gesamt - werte[wahl[i]]
+                bewertung = fehler(gesamt + werte) + abstand
+                belegt = [optionen[j][0][w] for j, w in enumerate(wahl) if j != i]
+                # nicht zwei Sachen direkt hintereinander essen, wenn es sich vermeiden lässt
+                bewertung = bewertung + np.array([sum(1e3 for b in belegt if abs(t - b) < 10) for t in zeiten])
+                neu = int(np.argmin(bewertung))
+                if bewertung[neu] < bewertung[wahl[i]] - 1e-9:
+                    geaendert = True
+                    wahl[i] = neu
+                gesamt = gesamt + werte[wahl[i]]
+            if not geaendert:
+                break
+        zeiten = sorted(o[0][w] for o, w in zip(optionen, wahl))
+        wert = float(fehler(gesamt[None])[0]) + sum(o[2][w] for o, w in zip(optionen, wahl))
+        return wert + 1e3 * sum(b - a < 10 for a, b in zip(zeiten, zeiten[1:])), wahl
+
+    zufall = np.random.default_rng(1)
+    starts = [[int(np.argmin(abstand)) for _, _, abstand in optionen]]
+    for _ in range(max(3, 150 // max(1, len(stuecke)))):
+        starts.append([int(zufall.integers(len(zeiten))) for zeiten, _, _ in optionen])
+    wahl = min((verbessern(start) for start in starts), key=lambda p: p[0])[1]
+    for s, (zeiten, _, _), w in zip(stuecke, optionen, wahl):
+        s["start_min"] = int(zeiten[w])
+    stuecke.sort(key=lambda s: s["start_min"])
+    zaehler = {}
+    for s in stuecke:
+        zaehler[s["typ"]] = zaehler.get(s["typ"], 0) + 1
+        s["name"] = f"{s['typ']} {zaehler[s['typ']]}"
+    return {**plan, "eintraege": flaschen + stuecke}
+
+
+# ---------------------------------------------------------------------------
 # Planberechnung
 # ---------------------------------------------------------------------------
 

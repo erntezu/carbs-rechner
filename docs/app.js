@@ -594,6 +594,70 @@ function menuBinden() {
 }
 
 // ---------------------------------------------------------------------------
+// Automatisch aufteilen
+// ---------------------------------------------------------------------------
+function sorteHinzu(s = { typ: "Riegel", anzahl: 1, kh_pro_stueck: 40, verhaeltnis: 0.5 }) {
+  const div = document.createElement("div");
+  div.className = "sorte";
+  const feld = (f, label, step) => `<label>${label}<input type="number" data-s="${f}" inputmode="decimal" min="0" step="${step}" value="${s[f]}"></label>`;
+  div.innerHTML = `<label>Typ<select data-s="typ">${ZUSATZ_TYPEN.map((t) => `<option${t === s.typ ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+    ${feld("anzahl", "Stück", 1)}${feld("kh_pro_stueck", "KH (g)", 1)}${feld("verhaeltnis", "1 :", 0.05)}`;
+  $("#a-vorrat").append(div);
+}
+
+function autoOeffnen() {
+  // Vorbelegen aus dem aktuellen Plan
+  const flaschen = S.plan.eintraege.filter((e) => e.art === "flasche");
+  $("#a-flaschen").value = flaschen.length || Math.max(1, Math.round(fahrtMin() / 60));
+  $("#a-volumen").value = flaschen[0]?.volumen_ml || 500;
+  const sorten = new Map();
+  for (const e of S.plan.eintraege.filter((x) => x.art === "zusatz")) {
+    const k = [e.typ, e.kh_pro_stueck, e.verhaeltnis].join("|");
+    const s = sorten.get(k) || { typ: e.typ, anzahl: 0, kh_pro_stueck: e.kh_pro_stueck, verhaeltnis: e.verhaeltnis };
+    s.anzahl += e.anzahl;
+    sorten.set(k, s);
+  }
+  $("#a-vorrat").innerHTML = "";
+  if (sorten.size) sorten.forEach(sorteHinzu);
+  else { sorteHinzu({ typ: "Riegel", anzahl: 2, kh_pro_stueck: 40, verhaeltnis: 0.5 });
+    sorteHinzu({ typ: "Gel", anzahl: 2, kh_pro_stueck: 25, verhaeltnis: 0.8 }); }
+  $("#a-meldung").hidden = true;
+  $("#auto").showModal();
+}
+
+async function autoLos() {
+  const fehler = (t) => { $("#a-meldung").textContent = t; $("#a-meldung").hidden = false; };
+  if (!S.py) return fehler("Der Rechner lädt noch.");
+  const vorrat = [...document.querySelectorAll("#a-vorrat .sorte")].map((div) => {
+    const wert = (f) => div.querySelector(`[data-s="${f}"]`);
+    return { typ: wert("typ").value, anzahl: wert("anzahl").valueAsNumber || 0,
+      kh_pro_stueck: wert("kh_pro_stueck").valueAsNumber || 0, verhaeltnis: wert("verhaeltnis").valueAsNumber };
+  }).filter((s) => s.anzahl !== 0).map((s) => ({ ...s, verhaeltnis: Number.isFinite(s.verhaeltnis) ? s.verhaeltnis : -1 }));
+  const knopf = $("#a-los");
+  knopf.disabled = true; knopf.textContent = "Rechnet …";
+  await new Promise((fertig) => setTimeout(fertig, 50)); // Anzeige vor der Rechnung aktualisieren
+  let antwort;
+  try {
+    antwort = JSON.parse(S.py.aufteilen(JSON.stringify({ plan: normalisieren(S.plan), vorrat,
+      flaschen: $("#a-flaschen").valueAsNumber || 0, volumen_ml: $("#a-volumen").valueAsNumber || 0 })));
+  } catch (err) { console.error(err); return fehler("Aufteilen fehlgeschlagen. Eingaben prüfen."); }
+  finally { knopf.disabled = false; knopf.textContent = "Aufteilen und übernehmen"; }
+  if (antwort.fehler) return fehler(antwort.fehler);
+  if (S.plan.eintraege.length && !confirm("Aktuelle Einträge in der Timeline ersetzen?")) return;
+  $("#auto").close();
+  planUebernehmen(antwort.plan);
+}
+
+function autoBinden() {
+  $("#auto-auf").addEventListener("click", autoOeffnen);
+  $("#a-sorte").addEventListener("click", () => sorteHinzu());
+  $("#a-los").addEventListener("click", autoLos);
+  $("#auto").addEventListener("click", (ev) => {
+    if (ev.target === $("#auto") || ev.target.closest("[data-schliessen]")) $("#auto").close();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
 async function pythonLaden() {
@@ -618,7 +682,7 @@ async function start() {
     meldung(`${err.message} Automatisches Speichern ist aus.`, true);
   }
   if (!S.plan || !Array.isArray(S.plan.eintraege)) S.plan = standardPlan();
-  globalBinden(); timelineBinden(); editorBinden(); menuBinden();
+  globalBinden(); timelineBinden(); editorBinden(); menuBinden(); autoBinden();
   for (const k of document.querySelectorAll("[data-neu]")) k.addEventListener("click", () => neu(k.dataset.neu));
   renderGlobal(); renderTimeline(); renderErgebnis();
 

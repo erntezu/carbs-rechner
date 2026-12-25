@@ -31,6 +31,16 @@ def normalisieren(text):
     return json.dumps(_einfach(cl.plan_normalisieren(json.loads(text))))
 
 
+def aufteilen(text):
+    """{plan, vorrat, flaschen, volumen_ml} (JSON) -> {plan} oder {fehler} (JSON)."""
+    d = json.loads(text)
+    try:
+        plan = cl.plan_aufteilen(d["plan"], d["vorrat"], d["flaschen"], d["volumen_ml"])
+    except ValueError as err:
+        return json.dumps({"fehler": str(err)})
+    return json.dumps({"plan": _einfach(plan)})
+
+
 def berechnen(text):
     """Plan (JSON) -> Ergebnis von plan_berechnen (JSON)."""
     return json.dumps(_einfach(cl.plan_berechnen(json.loads(text))))

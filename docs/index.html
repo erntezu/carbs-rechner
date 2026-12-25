@@ -42,6 +42,7 @@
         <button class="neu zusatz" data-neu="zusatz">+ Riegel/Gel</button>
       </span>
     </div>
+    <button id="auto-auf" class="auto">Automatisch aufteilen</button>
     <div id="timeline" class="timeline"></div>
     <p class="klein">Balken/Punkt ziehen verschiebt · Balkenenden ändern die Dauer · Antippen bearbeitet<br>
     Punkt = Riegel/Gel gegessen, Dreieck = wann die KH im Blut ankommen (Schätzung nach Menge und Verhältnis). Zahlen unten: g/h je Abschnitt.</p>
@@ -80,6 +81,20 @@
     <span></span>
   </div>
   <p id="s-ergebnis" class="zusammenfassung"></p>
+</dialog>
+
+<dialog id="auto">
+  <div class="zeile"><h2>Automatisch aufteilen</h2><button class="icon" data-schliessen aria-label="Schließen">✕</button></div>
+  <p class="klein">Dauer und g/h kommen von oben. Danach kannst du alles in der Timeline anpassen.</p>
+  <div class="raster2">
+    <label>Flaschen<input id="a-flaschen" type="number" inputmode="numeric" min="0" max="12" step="1"></label>
+    <label>Wasser je Flasche (ml)<input id="a-volumen" type="number" inputmode="numeric" min="50" step="50"></label>
+  </div>
+  <h2>Was nimmst du mit?</h2>
+  <div id="a-vorrat"></div>
+  <button id="a-sorte">+ Sorte</button>
+  <p id="a-meldung" class="meldung fehler" hidden></p>
+  <button id="a-los" class="auto">Aufteilen und übernehmen</button>
 </dialog>
 
 <div id="laden" class="laden">Rechner wird geladen …</div>

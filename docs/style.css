@@ -47,6 +47,11 @@ button.gefahr { border-color: var(--fehler); color: #fca5a5; }
 .zusammenfassung { margin: 10px 0 0; font-size: .95rem; }
 .zusammenfassung b { color: var(--gut); }
 
+button.auto { width: 100%; margin-bottom: 10px; background: var(--akzent); color: #0B1220; font-weight: 600; }
+.sorte { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 6px; margin: 8px 0; }
+.sorte select { padding: 8px 4px; }
+#a-los { margin: 14px 0 0; }
+
 /* Timeline */
 .timeline { position: relative; user-select: none; -webkit-user-select: none; }
 .achse { position: relative; height: 18px; font-size: .72rem; color: var(--leise); margin: 0 6px; }
