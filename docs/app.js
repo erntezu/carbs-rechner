@@ -7,8 +7,6 @@ const K_PLAN = "carbsRechner.plan";
 const K_VORLAGEN = "carbsRechner.vorlagen";
 const RASTER_MIN = 5;          // Raster beim Ziehen in der Timeline
 const ZUSATZ_TYPEN = ["Riegel", "Gel", "Sonstiges"];
-// Wie carbs_logik.WIRKZEITEN: [wirkt ab, wirkt bis] in Minuten nach dem Essen
-const WIRKZEITEN = { Riegel: [15, 90], Gel: [5, 45], Sonstiges: [10, 60] };
 
 const $ = (sel) => document.querySelector(sel);
 const S = { plan: null, erg: null, py: null, auswahl: null, herkunft: null, autosaveAus: null, zuletzt: null };
@@ -31,7 +29,7 @@ const neueId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =
 const neueFlasche = (name, s, e) => ({ id: neueId(), art: "flasche", name, start_min: s, ende_min: e, volumen_ml: 500,
   pulver_modus: "selbst", malto_kh_prozent: 96, fructose_kh_prozent: 100, fertig_verhaeltnis: 0.8, fertig_kh_prozent: 90 });
 const neuerZusatz = (name, s) => ({ id: neueId(), art: "zusatz", typ: "Riegel", name, start_min: s,
-  wirkt_ab_min: WIRKZEITEN.Riegel[0], wirkt_bis_min: WIRKZEITEN.Riegel[1], anzahl: 1, kh_pro_stueck: 40, verhaeltnis: 0.5 });
+ anzahl: 1, kh_pro_stueck: 40, verhaeltnis: 0.5 });
 const standardPlan = () => ({ dauer_h: 2, carbs_pro_stunde: 90, verhaeltnis_modus: "automatisch", eigenes_verhaeltnis: 0.5,
   eintraege: [neueFlasche("Flasche 1", 0, 60), neueFlasche("Flasche 2", 60, 120)] });
 
@@ -162,10 +160,6 @@ function balkenStil(el, e, D) {
     el.style.left = prozent(s, D);
     el.classList.toggle("links-beschriftet", s > D * 0.6);
     el.querySelector(".zeit").textContent = hm(e.start_min || 0);
-    const von = s + (e.wirkt_ab_min ?? 0), bis = s + (e.wirkt_bis_min ?? 0);
-    const wirk = el.parentElement.querySelector(".wirkung");
-    wirk.style.left = `${(von / D) * 100}%`;
-    wirk.style.width = `${(Math.max(0, bis - von) / D) * 100}%`;
     return;
   }
   const s = klemmen(e.start_min || 0, 0, D), t = klemmen(e.ende_min || 0, 0, D);
@@ -213,7 +207,21 @@ function renderAbschnitte() {
   }).join("");
 }
 
+// Dreieck "KH im Blut" aus dem Rechenergebnis
+function wirkungenSetzen() {
+  const D = achsenMin();
+  for (const el of document.querySelectorAll(".balken.punkt")) {
+    const r = S.erg && S.erg.gueltig && S.erg.zusaetze[el.dataset.id];
+    const wirk = el.parentElement.querySelector(".wirkung");
+    wirk.hidden = !r;
+    if (!r) continue;
+    wirk.style.left = `${(r.blut_von_min / D) * 100}%`;
+    wirk.style.width = `${((r.blut_bis_min - r.blut_von_min) / D) * 100}%`;
+  }
+}
+
 function balkenMarkieren() {
+  wirkungenSetzen();
   const fehlerIds = new Set((S.erg && !S.erg.gueltig ? S.erg.fehler : []).map(([id]) => id));
   for (const el of document.querySelectorAll(".balken")) {
     el.classList.toggle("fehlerhaft", fehlerIds.has(el.dataset.id));
@@ -298,9 +306,7 @@ function renderEditor() {
         : nf("fertig_verhaeltnis", "Pulver Glukose : Fruktose = 1 :", 'min="0" step="0.05"') + nf("fertig_kh_prozent", "Pulver g KH/100 g", 'min="0" max="100" step="1"')}</div>`;
   } else {
     felder = `
-      <div class="raster3">${nf("start_min", "Gegessen bei (min)", 'min="0" step="1" inputmode="numeric"')}
-        ${nf("wirkt_ab_min", "Wirkt ab (min danach)", 'min="0" step="5" inputmode="numeric"')}
-        ${nf("wirkt_bis_min", "Wirkt bis (min danach)", 'min="0" step="5" inputmode="numeric"')}</div>
+      ${nf("start_min", "Gegessen bei (min)", 'min="0" step="1" inputmode="numeric"')}
       <div class="raster3">${nf("anzahl", "Stück", 'min="0" step="0.5"')}
         ${nf("kh_pro_stueck", "KH je Stück (g)", 'min="0" step="1"')}
         ${nf("verhaeltnis", "Glukose : Fruktose = 1 :", 'min="0" step="0.05"')}</div>`;
@@ -349,14 +355,9 @@ function editorBinden() {
       const v = inp.valueAsNumber;
       e[feld] = (feld === "start_min" || feld === "ende_min") && Number.isFinite(v) ? Math.round(v) : v;
     } else {
-      if (feld === "typ" && inp.value !== e.typ) {
-        [e.wirkt_ab_min, e.wirkt_bis_min] = WIRKZEITEN[inp.value];
-        for (const f of ["wirkt_ab_min", "wirkt_bis_min"]) box.querySelector(`[data-feld="${f}"]`).value = e[f];
-        renderTimeline();
-      }
       e[feld] = inp.value;
     }
-    if (["name", "start_min", "ende_min", "wirkt_ab_min", "wirkt_bis_min"].includes(feld)) {
+    if (["name", "start_min", "ende_min"].includes(feld)) {
       const el = document.querySelector(`.balken[data-id="${e.id}"]`);
       if (el) balkenStil(el, e, achsenMin());
     }
@@ -449,7 +450,7 @@ function renderErgebnis() {
     return `<div class="posten zusatz"><span class="wann">${wann}</span>
       <span class="titel">${zahlKurz(e.anzahl)} × ${esc(e.name || e.typ)}</span>
       <span class="mischen"><b>${zahl(r.kh)} g</b> KH${r.fruktose > 0 ? ` · davon ${zahl(r.fruktose)} g Fruktose` : ""}</span>
-      <span class="details">${esc(e.typ)} · wirkt ca. ${hm(r.wirkt_von_min)}–${hm(r.wirkt_bis_min)}${r.kh_danach > 1 ? ` · ${zahl(r.kh_danach, 0)} g erst nach Fahrtende` : ""}</span></div>`;
+      <span class="details">${esc(e.typ)} · im Blut ${hm(r.blut_von_min)}–${hm(r.blut_bis_min)} · verbraucht bis ca. ${hm(r.verbraucht_bis_min)}${r.kh_danach > 1 ? ` · ${zahl(r.kh_danach, 0)} g erst nach Fahrtende` : ""}</span></div>`;
   }).join("") || '<p class="klein">Noch keine Einträge.</p>';
 
   const frOk = erg.fruktose_gesamt >= erg.min_fruktose - 0.05;

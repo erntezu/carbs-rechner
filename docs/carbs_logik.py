@@ -6,8 +6,8 @@ enthaltenen Kohlenhydrate (nicht auf das Pulvergewicht). 2:1 entspricht 1:0.5.
 Zeiten im Plan sind Minuten ab Fahrtbeginn, intern wird in Stunden gerechnet.
 Flaschen werden gleichmäßig über ihren Zeitraum getrunken.
 Riegel/Gele werden zu einem Zeitpunkt (start_min) gegessen; ihre KH kommen
-verzögert an: Dreieckskurve von wirkt_ab_min bis wirkt_bis_min (Minuten nach dem
-Essen) mit Maximum nach einem Drittel. Die Werte sind Schätzungen, keine Messung.
+verzögert ins Blut. Wie lange, hängt nur von Menge und Verhältnis ab (nicht vom
+Typ), siehe wirkzeit(). Die Werte sind ein Schätzmodell, keine Messung.
 """
 
 import copy
@@ -19,8 +19,11 @@ PLAN_FORMAT_VERSION = 1
 TOLERANZ_G = 1e-6          # Rechen-Toleranz für Grammwerte
 TOLERANZ_RATE = 10.0       # ab dieser Abweichung (g/h) wird ein Abschnitt markiert
 ABSCHNITT_MAX_H = 0.5      # feinste Auflösung der Bilanz (Stunden)
-# Typ -> (wirkt ab, wirkt bis) in Minuten nach dem Essen
-WIRKZEITEN = {"Riegel": (15, 90), "Gel": (5, 45), "Sonstiges": (10, 60)}
+# Aufnahmemodell (Schätzwerte)
+MAX_GLUKOSE_G_H = 60.0     # Transportgrenze Glukose/Maltodextrin im Darm
+MAX_FRUKTOSE_G_H = 48.0    # Transportgrenze Fruktose (eigener Transporter)
+ANLAUF_MIN = 10            # Essen bis erste KH im Blut
+NACHLAUF_MIN = 15          # Blut bis im Muskel verbraucht
 TOLERANZ_FRUKTOSE = 0.05   # ab diesem Fehlbetrag (g) wird Fruktose markiert
 
 
@@ -110,15 +113,12 @@ def neue_flasche(name="Flasche", start_min=0, ende_min=60):
 
 
 def neuer_zusatz(name="Riegel", typ="Riegel", start_min=0):
-    ab, bis = WIRKZEITEN.get(typ, WIRKZEITEN["Sonstiges"])
     return {
         "id": neue_id(),
         "art": "zusatz",
         "typ": typ,
         "name": name,
         "start_min": int(start_min),
-        "wirkt_ab_min": ab,
-        "wirkt_bis_min": bis,
         "anzahl": 1.0,
         "kh_pro_stueck": 40.0,
         "verhaeltnis": 0.5,
@@ -170,7 +170,7 @@ def plan_normalisieren(daten):
     for roh in daten.get("eintraege", []) or []:
         if not isinstance(roh, dict) or roh.get("art") not in ("flasche", "zusatz"):
             continue
-        vorlage = neue_flasche() if roh["art"] == "flasche" else neuer_zusatz(typ=str(roh.get("typ", "Riegel")))
+        vorlage = neue_flasche() if roh["art"] == "flasche" else neuer_zusatz()
         eintrag = {}
         for feld, std in vorlage.items():
             wert = roh.get(feld, std)
@@ -232,6 +232,19 @@ def zusatz_kh_gesamt(zusatz):
     return zusatz["anzahl"] * zusatz["kh_pro_stueck"]
 
 
+def wirkzeit(zusatz):
+    """(erste KH im Blut, alles im Blut) in Minuten nach dem Essen.
+
+    Glukose und Fruktose laufen parallel über getrennte Transporter; der
+    langsamere bestimmt die Dauer bei voller Rate. Die Dreieckskurve braucht
+    doppelt so lange, damit ihre Spitze genau an der Transportgrenze liegt.
+    """
+    menge = zusatz_kh_gesamt(zusatz)
+    fruktose = menge * fruktose_anteil(zusatz["verhaeltnis"])
+    minuten = 60 * max((menge - fruktose) / MAX_GLUKOSE_G_H, fruktose / MAX_FRUKTOSE_G_H)
+    return ANLAUF_MIN, ANLAUF_MIN + 2 * minuten
+
+
 def ziel_verhaeltnis(plan):
     if plan["verhaeltnis_modus"] == "eigen":
         return plan["eigenes_verhaeltnis"]
@@ -258,8 +271,6 @@ def plan_pruefen(plan):
             if not (0 <= e["start_min"] <= dauer):
                 fehler.append((e["id"], f"{name}: Zeitpunkt {e['start_min']} min liegt "
                                         f"nicht innerhalb der Fahrt (0–{dauer} min)."))
-            if not (0 <= e["wirkt_ab_min"] < e["wirkt_bis_min"]):
-                fehler.append((e["id"], f"{name}: „Wirkt ab“ muss ≥ 0 und kleiner als „Wirkt bis“ sein."))
         elif e["start_min"] < 0 or e["ende_min"] > dauer:
             fehler.append((e["id"], f"{name}: Zeitraum {e['start_min']}–{e['ende_min']} min liegt "
                                     f"nicht innerhalb der Fahrt (0–{dauer} min)."))
@@ -397,7 +408,7 @@ def plan_berechnen(plan):
     for e in zusaetze:
         menge = zusatz_kh_gesamt(e)
         anteil_fr = fruktose_anteil(e["verhaeltnis"])
-        ab, bis = e["wirkt_ab_min"], e["wirkt_bis_min"]
+        ab, bis = wirkzeit(e)
         angekommen = lambda h: aufnahme_anteil(h * 60 - e["start_min"], ab, bis)
         z_je[e["id"]] = menge * np.array([angekommen(b) - angekommen(a) for a, b in abschnitte])
         z_kh += z_je[e["id"]]
@@ -406,7 +417,8 @@ def plan_berechnen(plan):
         zusatz_ergebnisse[e["id"]] = {
             "kh": menge, "fruktose": menge * anteil_fr, "glukose": menge * (1 - anteil_fr),
             "kh_fahrt": in_fahrt, "kh_danach": menge - in_fahrt,
-            "wirkt_von_min": e["start_min"] + ab, "wirkt_bis_min": e["start_min"] + bis,
+            "blut_von_min": e["start_min"] + ab, "blut_bis_min": e["start_min"] + bis,
+            "verbraucht_bis_min": e["start_min"] + bis + NACHLAUF_MIN,
         }
     Q = float(z_kh.sum())
 
