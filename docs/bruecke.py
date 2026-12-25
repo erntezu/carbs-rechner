@@ -32,10 +32,11 @@ def normalisieren(text):
 
 
 def aufteilen(text):
-    """{plan, vorrat, flaschen, volumen_ml} (JSON) -> {plan} oder {fehler} (JSON)."""
+    """{plan, vorrat, flaschen, volumen_ml, flaschen_aufteilen} (JSON) -> {plan} oder {fehler} (JSON)."""
     d = json.loads(text)
     try:
-        plan = cl.plan_aufteilen(d["plan"], d["vorrat"], d["flaschen"], d["volumen_ml"])
+        plan = cl.plan_aufteilen(d["plan"], d["vorrat"], d["flaschen"], d["volumen_ml"],
+                                 d.get("flaschen_aufteilen", True))
     except ValueError as err:
         return json.dumps({"fehler": str(err)})
     return json.dumps({"plan": _einfach(plan)})

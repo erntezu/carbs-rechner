@@ -48,7 +48,11 @@ button.gefahr { border-color: var(--fehler); color: #fca5a5; }
 .zusammenfassung b { color: var(--gut); }
 
 button.auto { width: 100%; margin-bottom: 10px; background: var(--akzent); color: #0B1220; font-weight: 600; }
-.sorte { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 6px; margin: 8px 0; }
+.sorte { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr auto; gap: 6px; margin: 8px 0; align-items: end; }
+.sorte button.weg { font-size: 1.1rem; min-height: 42px; padding: 0 4px; }
+.schalter { flex-direction: row; align-items: center; gap: 8px; margin: 10px 0; font-size: .95rem; color: var(--text); }
+.schalter input { width: 22px; height: 22px; min-height: 0; accent-color: var(--akzent); }
+.raster2[hidden] { display: none; }
 .sorte select { padding: 8px 4px; }
 #a-los { margin: 14px 0 0; }
 

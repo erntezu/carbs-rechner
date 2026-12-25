@@ -86,7 +86,9 @@
 <dialog id="auto">
   <div class="zeile"><h2>Automatisch aufteilen</h2><button class="icon" data-schliessen aria-label="Schließen">✕</button></div>
   <p class="klein">Dauer und g/h kommen von oben. Danach kannst du alles in der Timeline anpassen.</p>
-  <div class="raster2">
+  <label class="schalter"><input id="a-teilen" type="checkbox" role="switch"> Flaschen auch aufteilen</label>
+  <p id="a-fest" class="klein" hidden>Deine Flaschen in der Timeline bleiben, wie sie sind (Zeiten und Wasser). Nur Riegel/Gele werden daran angepasst.</p>
+  <div id="a-flaschenfelder" class="raster2">
     <label>Flaschen<input id="a-flaschen" type="number" inputmode="numeric" min="0" max="12" step="1"></label>
     <label>Wasser je Flasche (ml)<input id="a-volumen" type="number" inputmode="numeric" min="50" step="50"></label>
   </div>

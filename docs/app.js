@@ -5,6 +5,7 @@
 const VERSION = 1;
 const K_PLAN = "carbsRechner.plan";
 const K_VORLAGEN = "carbsRechner.vorlagen";
+const K_TEILEN = "carbsRechner.flaschenAufteilen";
 const RASTER_MIN = 5;          // Raster beim Ziehen in der Timeline
 const ZUSATZ_TYPEN = ["Riegel", "Gel", "Sonstiges"];
 
@@ -601,7 +602,8 @@ function sorteHinzu(s = { typ: "Riegel", anzahl: 1, kh_pro_stueck: 40, verhaeltn
   div.className = "sorte";
   const feld = (f, label, step) => `<label>${label}<input type="number" data-s="${f}" inputmode="decimal" min="0" step="${step}" value="${s[f]}"></label>`;
   div.innerHTML = `<label>Typ<select data-s="typ">${ZUSATZ_TYPEN.map((t) => `<option${t === s.typ ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-    ${feld("anzahl", "Stück", 1)}${feld("kh_pro_stueck", "KH (g)", 1)}${feld("verhaeltnis", "1 :", 0.05)}`;
+    ${feld("anzahl", "Stück", 1)}${feld("kh_pro_stueck", "KH (g)", 1)}${feld("verhaeltnis", "1 :", 0.05)}
+    <button type="button" class="icon weg" aria-label="Sorte entfernen">✕</button>`;
   $("#a-vorrat").append(div);
 }
 
@@ -621,8 +623,18 @@ function autoOeffnen() {
   if (sorten.size) sorten.forEach(sorteHinzu);
   else { sorteHinzu({ typ: "Riegel", anzahl: 2, kh_pro_stueck: 40, verhaeltnis: 0.5 });
     sorteHinzu({ typ: "Gel", anzahl: 2, kh_pro_stueck: 25, verhaeltnis: 0.8 }); }
+  let teilen = true;
+  try { teilen = localStorage.getItem(K_TEILEN) !== "nein"; } catch (_) { /* egal */ }
+  $("#a-teilen").checked = teilen;
+  teilenAnzeigen();
   $("#a-meldung").hidden = true;
   $("#auto").showModal();
+}
+
+function teilenAnzeigen() {
+  const teilen = $("#a-teilen").checked;
+  $("#a-flaschenfelder").hidden = !teilen;
+  $("#a-fest").hidden = teilen;
 }
 
 async function autoLos() {
@@ -639,11 +651,13 @@ async function autoLos() {
   let antwort;
   try {
     antwort = JSON.parse(S.py.aufteilen(JSON.stringify({ plan: normalisieren(S.plan), vorrat,
-      flaschen: $("#a-flaschen").valueAsNumber || 0, volumen_ml: $("#a-volumen").valueAsNumber || 0 })));
+      flaschen: $("#a-flaschen").valueAsNumber || 0, volumen_ml: $("#a-volumen").valueAsNumber || 0, flaschen_aufteilen: $("#a-teilen").checked })));
   } catch (err) { console.error(err); return fehler("Aufteilen fehlgeschlagen. Eingaben prüfen."); }
   finally { knopf.disabled = false; knopf.textContent = "Aufteilen und übernehmen"; }
   if (antwort.fehler) return fehler(antwort.fehler);
-  if (S.plan.eintraege.length && !confirm("Aktuelle Einträge in der Timeline ersetzen?")) return;
+  const teilen = $("#a-teilen").checked;
+  const ersetzt = S.plan.eintraege.some((e) => teilen || e.art === "zusatz");
+  if (ersetzt && !confirm(`Aktuelle ${teilen ? "Einträge" : "Riegel/Gele"} in der Timeline ersetzen?`)) return;
   $("#auto").close();
   planUebernehmen(antwort.plan);
 }
@@ -652,6 +666,11 @@ function autoBinden() {
   $("#auto-auf").addEventListener("click", autoOeffnen);
   $("#a-sorte").addEventListener("click", () => sorteHinzu());
   $("#a-los").addEventListener("click", autoLos);
+  $("#a-teilen").addEventListener("change", () => {
+    teilenAnzeigen();
+    try { localStorage.setItem(K_TEILEN, $("#a-teilen").checked ? "ja" : "nein"); } catch (_) { /* egal */ }
+  });
+  $("#a-vorrat").addEventListener("click", (ev) => ev.target.closest(".weg")?.closest(".sorte").remove());
   $("#auto").addEventListener("click", (ev) => {
     if (ev.target === $("#auto") || ev.target.closest("[data-schliessen]")) $("#auto").close();
   });
