@@ -671,9 +671,11 @@ function autoBinden() {
     try { localStorage.setItem(K_TEILEN, $("#a-teilen").checked ? "ja" : "nein"); } catch (_) { /* egal */ }
   });
   $("#a-vorrat").addEventListener("click", (ev) => ev.target.closest(".weg")?.closest(".sorte").remove());
+  // Schließt nur über ✕ oder "Aufteilen und übernehmen", nicht durch Tippen daneben oder Esc
   $("#auto").addEventListener("click", (ev) => {
-    if (ev.target === $("#auto") || ev.target.closest("[data-schliessen]")) $("#auto").close();
+    if (ev.target.closest("[data-schliessen]")) $("#auto").close();
   });
+  $("#auto").addEventListener("cancel", (ev) => ev.preventDefault());
 }
 
 // ---------------------------------------------------------------------------
