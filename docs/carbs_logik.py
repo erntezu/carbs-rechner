@@ -361,7 +361,9 @@ def _qp_loesen(H, g, A_eq, G, h, z0, max_iter=2000):
 MAX_STUECK = 30
 MAX_FLASCHEN = 12
 VERTEIL_GEWICHT = 1.0    # wie stark Wunschzeitpunkte gegenüber glatten g/h zählen
-FENSTER_ANTEIL = 0.15    # erlaubte Abweichung vom Wunschzeitpunkt, als Anteil des gleichmäßigen Abstands
+ERSTES_ESSEN_MIN = 60    # erstes Riegel/Gel normalerweise nach dieser Zeit
+FRUEHESTENS_MIN = 20     # auch bei vielen Stücken nicht früher
+ENGER_ABSTAND_MIN = 25   # wird es enger, wird früher angefangen
 FENSTER_ANTEIL_FEST = 0.4  # bei selbst eingestellten Flaschen mehr Spielraum, z. B. für Lücken
 INNEN_GEWICHT = 0.1      # g/h-Abweichung innerhalb der Toleranz
 AUSSEN_GEWICHT = 10.0     # Abweichung über die Toleranz hinaus
@@ -372,9 +374,9 @@ FLASCHEN_GEWICHT = 0.4    # wie stark ähnlich volle Flaschen zählen
 def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen=True):
     """Verteilt Flaschen und Riegel/Gele so, dass das g/h-Ziel möglichst gleichmäßig erreicht wird.
 
-    Riegel/Gele werden über die Fahrt verteilt (Sorten abwechselnd), sodass ihre KH
-    gleichmäßig ankommen. Jedes Stück darf nur wenig von seinem Wunschzeitpunkt
-    abweichen; Gleichmäßigkeit geht damit vor dem genauen g/h-Ziel.
+    Riegel/Gele (Sorten abwechselnd): das erste nach etwa einer Stunde, das letzte so
+    spät, dass es noch ankommt, dazwischen gleiche Abstände. Das geht vor dem g/h-Ziel.
+    Bei selbst eingestellten Flaschen dürfen die Zeiten davon etwas abweichen.
 
     vorrat: Liste aus {typ, anzahl, kh_pro_stueck, verhaeltnis}. Die Flaschen
     teilen die Fahrt in gleich lange Zeiträume. Mit flaschen_aufteilen=False
@@ -479,24 +481,26 @@ def plan_aufteilen(plan, vorrat, anzahl_flaschen, volumen_ml, flaschen_aufteilen
     pos = [(k - 0.5) / anzahl for k, anzahl in reihenfolge]
     stuecke = [s for _, s in sorted(zip(pos, stuecke), key=lambda p: p[0])]
     optionen = []
-    abstand_gleich = dauer / max(1, len(stuecke))
-    fenster = max(5.0, (FENSTER_ANTEIL if flaschen_aufteilen else FENSTER_ANTEIL_FEST) * abstand_gleich)
-    gesamt_kh = sum(zusatz_kh_gesamt(s) for s in stuecke)
-    davor = 0.0
-    for s in stuecke:
-        zeiten, werte = kurven(s)
-        # KH sollen gleichmäßig über die Fahrt ankommen: Anteil des Stücks an der Fahrt,
-        # abzüglich der mittleren Zeit vom Essen bis ins Blut
-        menge = zusatz_kh_gesamt(s)
-        ab, bis = wirkzeit(s)
-        ideal = dauer * (davor + menge / 2) / gesamt_kh - (ab + (bis - ab) * 4 / 9)
-        ideal = min(max(ideal, 0.0), zeiten.max())
-        davor += menge
+    kandidaten = [kurven(s) for s in stuecke]
+    # Plan: erstes Stück nach etwa einer Stunde, letztes so spät, dass es noch ankommt,
+    # dazwischen gleiche Abstände
+    n_st = len(stuecke)
+    spaetestens = float(kandidaten[-1][0].max()) if n_st else 0.0
+    start = min(ERSTES_ESSEN_MIN, spaetestens - (n_st - 1) * ENGER_ABSTAND_MIN)
+    start = max(min(FRUEHESTENS_MIN, max(0.0, spaetestens - (n_st - 1) * 10)), start)
+    if n_st == 1:  # ein einzelnes Stück eher in die zweite Hälfte
+        start = max(min(ERSTES_ESSEN_MIN, spaetestens), 0.6 * spaetestens)
+    abstand_gleich = (spaetestens - start) / (n_st - 1) if n_st > 1 else float(dauer)
+    for i, (zeiten, werte) in enumerate(kandidaten):
+        ideal = min(5 * round((start + i * abstand_gleich) / 5), zeiten.max()) if n_st > 1 else 5 * round(start / 5)
+        # bei automatischen Flaschen genau nach Plan, bei eigenen darf an sie angepasst werden
+        fenster = 0.0 if flaschen_aufteilen else FENSTER_ANTEIL_FEST * min(abstand_gleich, ERSTES_ESSEN_MIN)
         nah = np.abs(zeiten - ideal) <= fenster
         if not nah.any():
             nah = np.abs(zeiten - ideal) == np.abs(zeiten - ideal).min()
         zeiten, werte = zeiten[nah], werte[nah]
-        optionen.append((zeiten, werte, VERTEIL_GEWICHT * ((zeiten - ideal) / abstand_gleich) ** 2))
+        strafe = VERTEIL_GEWICHT * ((zeiten - ideal) / max(abstand_gleich, 5.0)) ** 2
+        optionen.append((zeiten, werte, strafe))
     min_abstand = max(10, int(MIN_ABSTAND_ANTEIL * dauer / max(1, len(stuecke)) / 5) * 5)
 
     def zu_nah(abstaende):
